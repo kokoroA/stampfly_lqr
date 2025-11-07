@@ -183,6 +183,9 @@ float Flip_time                  = 2.0;
 volatile uint8_t Ahrs_reset_flag = 0;
 float T_flip;
 
+float eta_phi = 0.0f;
+float eta_theta = 0.0f;
+float eta_r = 0.0f;
 // PID object and etc.
 PID p_pid;
 PID q_pid;
@@ -211,6 +214,7 @@ volatile float Alt_ref = Alt_ref0;
 
 uint8_t ahrs_reset_flag      = 0;
 uint8_t last_ahrs_reset_flag = 0;
+
 
 // Function declaration
 void init_pwm();
@@ -283,7 +287,7 @@ void init_copter(void) {
 
     USBSerial.printf("Finish StampFly init!\r\n");
     USBSerial.printf("Enjoy Flight!\r\n");
-    start_tone();
+    // start_tone();
 }
 
 // Main loop
@@ -346,7 +350,7 @@ void loop_400Hz(void) {
         get_command();
 
         // Angle Control
-        angle_control();
+        // angle_control();
 
         // Rate Control
         rate_control();
@@ -395,7 +399,7 @@ void loop_400Hz(void) {
         if (judge_mode_change() == 1) Mode = PARKING_MODE;
 
         // Angle Control
-        angle_control();
+        // angle_control();
 
         // Rate Control
         rate_control();
@@ -444,7 +448,7 @@ void flip(void) {
         // Angle Control
         Roll_angle_command  = 0.0;
         Pitch_angle_command = 0.0;
-        angle_control();
+        // angle_control();
         // Rate Control
         Yaw_rate_command = 0.0;
         rate_control();
@@ -514,7 +518,7 @@ void flip(void) {
         // Get command
         get_command();
         // Angle Control
-        angle_control();
+        // angle_control();
         // Rate Control
         rate_control();
         Flip_counter++;
@@ -837,9 +841,47 @@ uint8_t auto_landing(void) {
 }
 
 void rate_control(void) {
+    float phi_err, theta_err, alt_err;
+    static uint8_t cnt   = 0;
+    static float timeval = 0.0f;
+    // flip
+    uint16_t flip_delay = 150;
+    uint16_t flip_step;
+    float domega;
     float p_rate, q_rate, r_rate;
     float p_ref, q_ref, r_ref;
     float p_err, q_err, r_err, z_dot_err;
+
+    // PID Control
+    if (Thrust_command / BATTERY_VOLTAGE < Motor_on_duty_threshold) {
+        // Initialize
+        reset_angle_control();
+    } else {
+        // Altitude Control PID
+        alt_err = Alt_ref - Altitude2;
+        if (Alt_flag >= 1) Z_dot_ref = alt_pid.update(alt_err, Interval_time);
+
+        if (Control_mode == ANGLECONTROL) {
+            // Angle Control
+            // Led_color = RED;
+            // Get Roll and Pitch angle ref
+            Roll_angle_reference  = 0.5f * PI * (Roll_angle_command - Aileron_center);
+            Pitch_angle_reference = 0.5f * PI * (Pitch_angle_command - Elevator_center);
+            if (Roll_angle_reference > (30.0f * PI / 180.0f)) Roll_angle_reference = 30.0f * PI / 180.0f;
+            if (Roll_angle_reference < -(30.0f * PI / 180.0f)) Roll_angle_reference = -30.0f * PI / 180.0f;
+            if (Pitch_angle_reference > (30.0f * PI / 180.0f)) Pitch_angle_reference = 30.0f * PI / 180.0f;
+            if (Pitch_angle_reference < -(30.0f * PI / 180.0f)) Pitch_angle_reference = -30.0f * PI / 180.0f;
+
+            // Error
+            phi_err   = Roll_angle_reference - (Roll_angle - Roll_angle_offset);
+            theta_err = Pitch_angle_reference - (Pitch_angle - Pitch_angle_offset);
+
+            // // Angle Control PID
+            // Roll_rate_reference  = phi_pid.update(phi_err, Interval_time);
+            // Roll_rate_reference  = 
+            // Pitch_rate_reference = theta_pid.update(theta_err, Interval_time);
+        }
+    }
 
     // Rate Control
     if ((Thrust_command / BATTERY_VOLTAGE < Motor_on_duty_threshold) && (Flip_flag == 0)) {
@@ -849,10 +891,12 @@ void rate_control(void) {
         p_rate = Roll_rate;
         q_rate = Pitch_rate;
         r_rate = Yaw_rate;
-
+        
         // Get reference
-        p_ref = Roll_rate_reference;
-        q_ref = Pitch_rate_reference;
+        // p_ref = Roll_rate_reference;
+        // q_ref = Pitch_rate_reference;
+        p_ref = 0.0f;
+        q_ref = 0.0f;
         r_ref = Yaw_rate_reference;
 
         // Error
@@ -861,10 +905,55 @@ void rate_control(void) {
         r_err = r_ref - r_rate;
 
         // Rate Control PID
-        Roll_rate_command  = p_pid.update(p_err, Interval_time);
-        Pitch_rate_command = q_pid.update(q_err, Interval_time);
-        Yaw_rate_command   = r_pid.update(r_err, Interval_time);
+        // Roll_rate_command  = p_pid.update(p_err, Interval_time);
+        // Pitch_rate_command = q_pid.update(q_err, Interval_time);
+        // Yaw_rate_command   = r_pid.update(r_err, Interval_time);
 
+        // Roll_rate_command = +1.87*phi_err +0.269*p_err;
+        // Pitch_rate_command = +1.87f*theta_err +0.269f*q_err;
+        // Yaw_rate_command = +2.03f*r_err;
+
+        // eta_phi   = eta_phi + 0.0025f * phi_err;
+        // eta_theta = eta_theta + 0.0025f * theta_err;
+        // eta_r     = eta_r + 0.0025f * r_err;
+
+        // 1) デッドバンド（ノイズで積分が暴れないように任意）
+        const float eps_ang = 0.002f;     // [rad] ≈ 0.1°
+        const float eps_r   = 0.01f;      // [rad/s]
+        if (fabsf(phi_err)   < eps_ang) phi_err   = 0.0f;
+        if (fabsf(theta_err) < eps_ang) theta_err = 0.0f;
+        if (fabsf(r_err)     < eps_r)   r_err     = 0.0f;
+
+        // 2) アンチワインドアップ用のフラグ（出力飽和情報を上位から渡すのが理想）
+        bool sat_p = false, sat_q = false, sat_r = false; // 例：外側レート指令のサチュレート結果
+
+        // 3) 積分更新（前進オイラー）＋ 漏れ（任意）
+        const float leak = 0.0f; // 0.0f（なし）～ 1e-3 程度で微小リーク
+        if (!sat_p) eta_phi   = (1.0f - leak)*eta_phi   + phi_err   * 0.0025f;
+        if (!sat_q) eta_theta = (1.0f - leak)*eta_theta + theta_err * 0.0025f;
+        if (!sat_r) eta_r     = (1.0f - leak)*eta_r     + r_err     * 0.0025f;
+
+        // 4) 積分のクランプ（安全策）
+        const float Imax_ang = 0.3f;   // [rad·s] 例：角度の積分上限
+        const float Imax_r   = 1.0f;   // [rad]   例：ヨー速度の積分上限（单位注意）
+        eta_phi   = fminf(fmaxf(eta_phi,   -Imax_ang), Imax_ang);
+        eta_theta = fminf(fmaxf(eta_theta, -Imax_ang), Imax_ang);
+        eta_r     = fminf(fmaxf(eta_r,     -Imax_r),   Imax_r);
+
+        //拡大系
+        Roll_rate_command = +2.48f*phi_err +0.229f*p_err + 2.1f*eta_phi;
+        Pitch_rate_command = +2.48f*theta_err +0.229f*q_err+ 2.1f*eta_theta;
+        Yaw_rate_command = +2.26f*r_err + 2.25f*eta_r;
+        
+        // Roll_rate_command = -1.87f*phi_err -0.269f*p_err + 1.86f*eta_phi;
+        // Pitch_rate_command = -1.87f*theta_err -0.269f*q_err+ 1.86f*eta_theta;
+        // Yaw_rate_command = -2.03f*r_err + 1.13f*eta_r;
+
+        // USBSerial.printf("Roll_rate_command=%9.6f Pitch_rate_command=%9.6f Yaw_rate_command=%9.6f\r\n",
+        //     Roll_rate_command, Pitch_rate_command, Yaw_rate_command);
+        USBSerial.printf("%9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f , %9.6f\r\n",
+            Roll_rate_command, Pitch_rate_command, Yaw_rate_command, (Roll_angle - Roll_angle_offset), (Pitch_angle - Pitch_angle_offset), p_rate, q_rate, r_rate, Roll_angle_reference, Pitch_angle_reference, p_ref, q_ref, r_ref);
+    
         // Altutude Control
         if (Alt_flag == 1 && Flip_flag == 0) {
             z_dot_err      = Z_dot_ref - Alt_velocity;
@@ -894,6 +983,9 @@ void rate_control(void) {
         RearLeft_motor_duty = Duty_rl.update(
             (Thrust_command + (Roll_rate_command - Pitch_rate_command + Yaw_rate_command) * 0.25f) / BATTERY_VOLTAGE,
             Interval_time);
+
+        // USBSerial.printf("FR=%9.6f FL=%9.6f RR=%9.6f RL=%9.6f\r\n",
+        //     FrontRight_motor_duty, FrontLeft_motor_duty, RearRight_motor_duty, RearLeft_motor_duty);
 
         const float minimum_duty = 0.0f;
         const float maximum_duty = 0.95f;
@@ -938,9 +1030,12 @@ void reset_rate_control(void) {
     Duty_fl.reset();
     Duty_rr.reset();
     Duty_rl.reset();
-    p_pid.reset();
-    q_pid.reset();
-    r_pid.reset();
+    // p_pid.reset();
+    // q_pid.reset();
+    // r_pid.reset();
+    eta_phi = 0.0f;
+    eta_theta = 0.0f;
+    eta_r = 0.0f;
     alt_pid.reset();
     z_dot_pid.reset();
     Roll_rate_reference  = 0.0f;
@@ -950,10 +1045,10 @@ void reset_rate_control(void) {
     // angle control value reset
     Roll_rate_reference  = 0.0f;
     Pitch_rate_reference = 0.0f;
-    phi_pid.reset();
-    theta_pid.reset();
-    phi_pid.set_error(Roll_angle_reference);
-    theta_pid.set_error(Pitch_angle_reference);
+    // phi_pid.reset();
+    // theta_pid.reset();
+    // phi_pid.set_error(Roll_angle_reference);
+    // theta_pid.set_error(Pitch_angle_reference);
     Flip_flag          = 0;
     Flip_counter       = 0;
     Roll_angle_offset  = 0;
@@ -1015,6 +1110,7 @@ void angle_control(void) {
 
             // Angle Control PID
             Roll_rate_reference  = phi_pid.update(phi_err, Interval_time);
+            Roll_rate_reference  = 
             Pitch_rate_reference = theta_pid.update(theta_err, Interval_time);
         }
     }
