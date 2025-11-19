@@ -19,3 +19,6 @@ fastled/FastLED
 tinyu-zhao/INA3221
 
 mathertel/OneButton @ ^2.5.0
+
+# StampFly Flight Control (M5StampFly_lqr)
+このプロジェクトはstampflyの姿勢制御を角度と角速度の2重PIDフィードバックから拡大系LQRに置き換えたものです。
